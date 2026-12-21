@@ -1,0 +1,431 @@
+################ PATH: .github/workflows/build-apk.yml
+name: Build AI Action Recorder APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Accept licenses and install Android SDK 35
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Action-Recorder-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+################ PATH: settings.gradle.kts
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "AIActionRecorder"
+include(":app")
+
+################ PATH: build.gradle.kts
+plugins {
+    id("com.android.application") version "8.7.3" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+}
+
+################ PATH: gradle.properties
+org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+
+################ PATH: app/build.gradle.kts
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.example.aiactionrecorder"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.example.aiactionrecorder"
+        minSdk = 30
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+################ PATH: app/src/main/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:allowBackup="false"
+        android:label="AI Action Recorder"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:supportsRtl="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".RecorderAccessibilityService"
+            android:label="AI Action Recorder"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/recorder_accessibility_config"/>
+        </service>
+    </application>
+</manifest>
+
+################ PATH: app/src/main/res/xml/recorder_accessibility_config.xml
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeViewClicked|typeViewScrolled|typeViewTextChanged|typeWindowStateChanged|typeWindowContentChanged|typeViewFocused"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:notificationTimeout="100"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:description="@string/accessibility_description"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"/>
+
+################ PATH: app/src/main/res/values/strings.xml
+<resources>
+    <string name="app_name">AI Action Recorder</string>
+    <string name="accessibility_description">บันทึกเหตุการณ์หน้าจอ TikTok ที่ผู้ใช้อนุญาต เพื่อใช้วิเคราะห์ขั้นตอน</string>
+</resources>
+
+################ PATH: app/src/main/java/com/example/aiactionrecorder/MainActivity.kt
+package com.example.aiactionrecorder
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private lateinit var recordButton: Button
+    private val prefs by lazy { getSharedPreferences("recorder", MODE_PRIVATE) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        buildUi()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refresh()
+    }
+
+    private fun buildUi() {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 28, 24, 24)
+            setBackgroundColor(0xFFF4F7FB.toInt())
+        }
+        val title = TextView(this).apply {
+            text = "AI Action Recorder"
+            textSize = 25f
+            setTextColor(0xFF102A43.toInt())
+        }
+        val intro = TextView(this).apply {
+            text = "บันทึกการแตะ การเลื่อน และภาพหน้าจอ TikTok เพื่อเก็บตัวอย่างขั้นตอนการใช้งาน"
+            textSize = 15f
+            setTextColor(0xFF486581.toInt())
+            setPadding(0, 12, 0, 20)
+        }
+        status = TextView(this).apply {
+            textSize = 16f
+            setTextColor(0xFF102A43.toInt())
+            setPadding(16, 18, 16, 18)
+            setBackgroundColor(0xFFE2ECF5.toInt())
+        }
+        val enable = Button(this).apply {
+            text = "1. เปิดสิทธิ์ Accessibility"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        recordButton = Button(this).apply {
+            text = "เริ่มบันทึก"
+            setOnClickListener {
+                val active = prefs.getBoolean("recording", false)
+                prefs.edit().putBoolean("recording", !active).apply()
+                if (!active) {
+                    prefs.edit().putString("session_id", "session_" + System.currentTimeMillis()).apply()
+                    Toast.makeText(this@MainActivity, "เริ่มบันทึกเฉพาะเหตุการณ์ TikTok", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "หยุดบันทึกแล้ว", Toast.LENGTH_SHORT).show()
+                }
+                refresh()
+            }
+        }
+        val export = Button(this).apply {
+            text = "ส่งออกข้อมูลตัวอย่าง (.zip)"
+            setOnClickListener { createExport() }
+        }
+        val note = TextView(this).apply {
+            text = "\nข้อมูลที่เก็บ: เวลา, ชนิดเหตุการณ์, ชื่อหน้าจอ/แอป, ข้อความของปุ่มที่แตะ (ถ้า Android เปิดเผย), ขนาดหน้าจอ และภาพหน้าจอหลังเหตุการณ์บางรายการ\n\nข้อจำกัด: Android ไม่เปิดเผยพิกัดนิ้วดิบจาก Accessibility ทุกกรณี และภาพหน้าจออาจมีข้อมูลส่วนตัว ควรบันทึกเฉพาะบัญชีทดสอบและตรวจสอบไฟล์ก่อนแชร์"
+            textSize = 14f
+            setTextColor(0xFF334E68.toInt())
+            setPadding(0, 14, 0, 0)
+        }
+        page.addView(title)
+        page.addView(intro)
+        page.addView(status)
+        page.addView(enable, lp())
+        page.addView(recordButton, lp())
+        page.addView(export, lp())
+        page.addView(note)
+        val scroll = ScrollView(this).apply { addView(page) }
+        setContentView(scroll)
+    }
+
+    private fun lp() = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply { topMargin = 12 }
+
+    private fun refresh() {
+        val enabled = RecorderAccessibilityService.isEnabled(this)
+        val recording = prefs.getBoolean("recording", false)
+        status.text = "Accessibility: " + (if (enabled) "เปิดแล้ว" else "ยังไม่เปิด") +
+                "\nสถานะบันทึก: " + (if (recording) "กำลังบันทึก" else "หยุดอยู่") +
+                "\nแอปเป้าหมาย: TikTok"
+        recordButton.text = if (recording) "หยุดบันทึก" else "เริ่มบันทึก"
+    }
+
+    private fun createExport() {
+        val dir = getExternalFilesDir(null)?.resolve("sessions")
+        if (dir == null || !dir.exists()) {
+            Toast.makeText(this, "ยังไม่มีข้อมูล กรุณาบันทึกก่อน", Toast.LENGTH_LONG).show()
+            return
+        }
+        val files = dir.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.lastModified() }.orEmpty()
+        val session = files.firstOrNull()
+        if (session == null) {
+            Toast.makeText(this, "ยังไม่มีเซสชันที่บันทึก", Toast.LENGTH_LONG).show()
+            return
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "${session.name}.zip")
+        }
+        pendingSession = session.absolutePath
+        startActivityForResult(intent, REQUEST_EXPORT)
+    }
+
+    @Deprecated("Deprecated in Android API; retained for broad device compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_EXPORT && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val session = java.io.File(pendingSession ?: return)
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    ZipOutputStream(out).use { zip ->
+                        session.walkTopDown().filter { it.isFile }.forEach { file ->
+                            val entryName = session.name + "/" + file.relativeTo(session).invariantSeparatorsPath
+                            zip.putNextEntry(ZipEntry(entryName))
+                            file.inputStream().use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                }
+                Toast.makeText(this, "ส่งออกข้อมูลเรียบร้อย", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "ส่งออกไม่สำเร็จ: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private var pendingSession: String? = null
+
+    companion object { private const val REQUEST_EXPORT = 44 }
+}
+
+################ PATH: app/src/main/java/com/example/aiactionrecorder/RecorderAccessibilityService.kt
+package com.example.aiactionrecorder
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityService.ScreenshotResult
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+class RecorderAccessibilityService : AccessibilityService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val screenshotBusy = AtomicBoolean(false)
+    private var eventCount = 0
+    private var lastScreenshotAt = 0L
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        event ?: return
+        val prefs = getSharedPreferences("recorder", MODE_PRIVATE)
+        if (!prefs.getBoolean("recording", false)) return
+        if (event.packageName?.toString() != TIKTOK_PACKAGE) return
+
+        val sessionId = prefs.getString("session_id", null) ?: return
+        val dir = File(getExternalFilesDir(null), "sessions/$sessionId")
+        if (!dir.exists()) dir.mkdirs()
+
+        eventCount++
+        val item = JSONObject().apply {
+            put("timestamp_ms", System.currentTimeMillis())
+            put("event_type", eventType(event.eventType))
+            put("package", event.packageName?.toString() ?: "")
+            put("class_name", event.className?.toString() ?: "")
+            put("window_id", event.windowId)
+            put("screen_width_px", resources.displayMetrics.widthPixels)
+            put("screen_height_px", resources.displayMetrics.heightPixels)
+            put("item_count", event.itemCount)
+            put("from_index", event.fromIndex)
+            put("to_index", event.toIndex)
+            put("content_change_types", event.contentChangeTypes)
+            put("recording_note", "ข้อความที่พิมพ์ไม่ถูกเก็บ; เก็บเฉพาะชนิดเหตุการณ์")
+            val labels = event.text.map { it.toString().take(120) }.filter { it.isNotBlank() }
+            put("visible_text_labels", org.json.JSONArray(labels))
+        }
+        synchronized(LOCK) {
+            File(dir, "events.jsonl").appendText(item.toString() + "\n")
+        }
+
+        // Limit captures to avoid excessive storage and duplicate frames.
+        val now = System.currentTimeMillis()
+        val shouldCapture = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (shouldCapture && now - lastScreenshotAt > 1200) {
+            lastScreenshotAt = now
+            captureScreenshot(dir, "screen_${now}.png")
+        }
+    }
+
+    private fun captureScreenshot(dir: File, name: String) {
+        if (Build.VERSION.SDK_INT < 30 || !screenshotBusy.compareAndSet(false, true)) return
+        try {
+            takeScreenshot(0, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    try {
+                        val hardware = result.hardwareBuffer
+                        val bitmap = Bitmap.wrapHardwareBuffer(hardware, result.colorSpace)
+                        if (bitmap != null) {
+                            val file = File(dir, name)
+                            FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                            bitmap.recycle()
+                        }
+                        hardware.close()
+                    } catch (_: Exception) {
+                    } finally {
+                        screenshotBusy.set(false)
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    screenshotBusy.set(false)
+                }
+            })
+        } catch (_: Exception) {
+            screenshotBusy.set(false)
+        }
+    }
+
+    private fun eventType(type: Int): String = when (type) {
+        AccessibilityEvent.TYPE_VIEW_CLICKED -> "tap_or_click"
+        AccessibilityEvent.TYPE_VIEW_SCROLLED -> "scroll"
+        AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> "text_changed"
+        AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> "window_changed"
+        AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> "content_changed"
+        AccessibilityEvent.TYPE_VIEW_FOCUSED -> "focused"
+        else -> "other_$type"
+    }
+
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TIKTOK_PACKAGE = "com.zhiliaoapp.musically"
+        private val LOCK = Any()
+        @Volatile private var instance: RecorderAccessibilityService? = null
+
+        fun isEnabled(context: android.content.Context): Boolean {
+            val expected = context.packageName + "/" + RecorderAccessibilityService::class.java.name
+            val enabled = android.provider.Settings.Secure.getString(
+                context.contentResolver,
+                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+        }
+    }
+}
+
