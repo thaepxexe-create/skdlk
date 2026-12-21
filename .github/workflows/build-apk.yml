@@ -1,4 +1,4 @@
-################ PATH: .github/workflows/build-apk.yml
+
 name: Build AI Action Recorder APK
 
 on:
